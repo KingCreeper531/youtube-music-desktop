@@ -67,7 +67,7 @@ function summary(l) {
     id: l.id, name: l.name, source: l.source, image: l.image, created: l.created,
     total: l.tracks.length, matched, pending, notFound: l.tracks.length - matched - pending,
     seconds: Math.round(seconds), covers: coversOf(l),
-    saveToAccount: !!l.saveToAccount, accountId: l.accountId || '', saveError: l.saveError || '',
+    saveToAccount: !!l.saveToAccount, accountId: l.accountId || '', savedCount: l.savedCount || 0, saveUnfinished: !!l.saveUnfinished, saveError: l.saveError || '',
   };
 }
 

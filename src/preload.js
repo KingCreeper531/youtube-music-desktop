@@ -191,19 +191,21 @@ function pageScript(initialCfg) {
   // ---------------------------------------- save an imported playlist to your account
   // Uses YouTube Music's own requests, so it works with whichever account you're signed in to.
   document.addEventListener('tb:save-playlist', async (e) => {
-    const { reqId, title, ids } = JSON.parse(e.detail);
+    const { reqId, title, ids, into } = JSON.parse(e.detail); // into: carry on with a playlist that was only partly saved
     let added = 0;
-    let playlistId = '';
+    let playlistId = into || '';
     const done = (r) => emit('tb:save-playlist-result', { reqId, added, playlistId, ...r });
     try {
       if (!window.ytcfg || !window.ytcfg.get('LOGGED_IN')) { done({ ok: false, error: 'signed-out' }); return; }
       const send = (endpoint, body) => document.querySelector('ytmusic-app').networkManager.fetch(endpoint, body);
       const BATCH = 50;
-      const made = await send('playlist/create', { title, description: 'Imported with YouTube Music Desktop', privacyStatus: 'PRIVATE', videoIds: ids.slice(0, BATCH) });
-      playlistId = (made && made.playlistId) || '';
-      if (!/^[\w-]{10,}$/.test(playlistId)) { playlistId = ''; done({ ok: false, error: 'refused' }); return; }
-      added = Math.min(BATCH, ids.length);
-      for (let i = BATCH; i < ids.length; i += BATCH) {
+      if (!into) {
+        const made = await send('playlist/create', { title, description: 'Imported with YouTube Music Desktop', privacyStatus: 'PRIVATE', videoIds: ids.slice(0, BATCH) });
+        playlistId = (made && made.playlistId) || '';
+        if (!/^[\w-]{10,}$/.test(playlistId)) { playlistId = ''; done({ ok: false, error: 'refused' }); return; }
+        added = Math.min(BATCH, ids.length);
+      }
+      for (let i = added; i < ids.length; i += BATCH) {
         const part = ids.slice(i, i + BATCH);
         await new Promise((r) => setTimeout(r, 700)); // be gentle with YouTube
         const r = await send('browse/edit_playlist', { playlistId, actions: part.map((id) => ({ action: 'ACTION_ADD_VIDEO', addedVideoId: id })) });

@@ -171,12 +171,13 @@
     shuffle.addEventListener('click', () => pl.play({ id: d.id, shuffle: true }));
     const retry = d.notFound ? el('button', { className: 'ghost', textContent: `Retry ${d.notFound} not found` }) : null;
     if (retry) retry.addEventListener('click', async () => { await pl.retry(d.id); await loadLists(); });
-    const saveBtn = d.accountId
+    const inAccount = d.accountId && !d.saveUnfinished;
+    const saveBtn = inAccount
       ? el('button', { className: 'ghost', textContent: 'Open in YouTube Music', title: 'This playlist is in your YouTube Music library' })
-      : el('button', { className: 'ghost', textContent: saving === d.id ? 'Saving…' : d.saveToAccount && d.pending ? 'Saves when matching is done' : 'Save to YouTube Music',
+      : el('button', { className: 'ghost', textContent: saving === d.id ? 'Saving…' : d.saveToAccount && d.pending ? 'Saves when matching is done' : d.saveUnfinished ? 'Save the rest' : 'Save to YouTube Music',
         title: 'Makes a private playlist in the YouTube Music account you\'re signed in to', disabled: !d.matched || !!d.pending || saving === d.id });
     saveBtn.addEventListener('click', async () => {
-      if (d.accountId) { pl.openSaved(d.id); return; }
+      if (inAccount) { pl.openSaved(d.id); return; }
       saving = d.id;
       renderDetail();
       await pl.saveToAccount(d.id);

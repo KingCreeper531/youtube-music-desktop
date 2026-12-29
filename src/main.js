@@ -941,24 +941,28 @@ let savingToAccount = null;
 async function saveToAccount(id) {
   const l = playlists.get(id);
   const ids = playlists.videoIds(id);
-  if (!l || l.accountId || !ids.length || savingToAccount) return;
+  const already = l?.accountId ? l.savedCount : 0; // a save that stopped partway carries on from there
+  if (!l || already >= ids.length || !ids.length || savingToAccount) return;
   savingToAccount = id;
   const reqId = crypto.randomUUID();
   const r = await new Promise((resolve) => {
     const timer = setTimeout(() => resolve({ ok: false, error: 'refused' }), 30000 + ids.length * 100);
     accountSaves.set(reqId, (x) => { clearTimeout(timer); resolve(x); });
-    if (win) win.webContents.send('tb:save-playlist', { reqId, title: l.name.slice(0, 150), ids });
+    if (win) win.webContents.send('tb:save-playlist', { reqId, title: l.name.slice(0, 150), ids: ids.slice(already), into: l.accountId || '' });
     else { clearTimeout(timer); resolve({ ok: false, error: 'refused' }); }
   });
   accountSaves.delete(reqId);
   savingToAccount = null;
+  const saved = already + (Number(r.added) || 0);
   const own = l.matched - l.tracks.filter((t) => t.status === 'matched' && t.match.source !== 'local').length;
   playlists.setSaved(id, {
     saveToAccount: false,
-    accountId: /^[\w-]{10,60}$/.test(r.playlistId || '') ? r.playlistId : '',
+    accountId: /^[\w-]{10,60}$/.test(r.playlistId || '') ? r.playlistId : l.accountId,
+    savedCount: saved,
+    saveUnfinished: saved > 0 && saved < ids.length,
     saveError: r.ok ? (own ? `Saved. ${own} of your own files stay in this app, because they aren't on YouTube Music.` : '')
       : r.error === 'signed-out' ? 'Sign in to YouTube Music first, then click Save to YouTube Music'
-        : r.error === 'partial' ? `YouTube Music stopped after ${Number(r.added) || 0} of ${ids.length} songs`
+        : r.error === 'partial' ? `YouTube Music stopped after ${saved} of ${ids.length} songs. Click Save the rest to carry on`
           : 'YouTube Music didn\'t accept the playlist. Try again in a few minutes',
   });
   log(`Save playlist to account: ${r.ok ? 'done' : r.error} (${Number(r.added) || 0}/${ids.length})${r.detail ? ` ${r.detail}` : ''}`);
