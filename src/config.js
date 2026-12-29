@@ -16,6 +16,9 @@ const DEFAULTS = {
   discordClientId: '',
   discordHidePaused: false, // false = keep showing the song with "(Paused)"
   discordShowButton: true,
+  // Jam (listen together)
+  jamOnDiscord: false,      // keep a Jam going while you listen, with a "Join Jam" button on your Discord status
+  jamFriends: [],           // people you followed lately: { id, name }
   // Spotify import
   spotifyClientId: '',
   // Window

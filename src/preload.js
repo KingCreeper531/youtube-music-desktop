@@ -139,12 +139,25 @@ function pageScript(initialCfg) {
 
   // ----------------------------------------------------- remote control
   document.addEventListener('tb:control', (e) => {
+    const action = e.detail;
+    // Jam: open a song the way a click on it would, so the title and queue change with it
+    if (typeof action === 'string' && action.startsWith('open:')) {
+      const [, id, t] = action.split(':');
+      if (!/^[\w-]{11}$/.test(id)) return;
+      const at = Math.max(0, Math.floor(Number(t) || 0));
+      try {
+        document.querySelector('ytmusic-app').handleNavigationEndpoint({ watchEndpoint: { videoId: id, startTimeSeconds: at } });
+      } catch {
+        location.assign(`/watch?v=${id}&t=${at}s`);
+      }
+      return;
+    }
     const p = player();
     if (!p) return;
-    const action = e.detail;
     try {
       if (action === 'playpause') (p.getPlayerState() === 1 ? p.pauseVideo() : p.playVideo());
       else if (action === 'pause') p.pauseVideo();
+      else if (action === 'play') p.playVideo();
       else if (action === 'next') p.nextVideo();
       else if (action === 'previous') p.previousVideo();
       else if (action === 'restart') p.seekTo(0, true);
@@ -173,6 +186,34 @@ function pageScript(initialCfg) {
   });
   document.addEventListener('tb:config', (e) => {
     try { cfg = JSON.parse(e.detail); } catch { /* ignore */ }
+  });
+
+  // ---------------------------------------- save an imported playlist to your account
+  // Uses YouTube Music's own requests, so it works with whichever account you're signed in to.
+  document.addEventListener('tb:save-playlist', async (e) => {
+    const { reqId, title, ids } = JSON.parse(e.detail);
+    let added = 0;
+    let playlistId = '';
+    const done = (r) => emit('tb:save-playlist-result', { reqId, added, playlistId, ...r });
+    try {
+      if (!window.ytcfg || !window.ytcfg.get('LOGGED_IN')) { done({ ok: false, error: 'signed-out' }); return; }
+      const send = (endpoint, body) => document.querySelector('ytmusic-app').networkManager.fetch(endpoint, body);
+      const BATCH = 50;
+      const made = await send('playlist/create', { title, description: 'Imported with YouTube Music Desktop', privacyStatus: 'PRIVATE', videoIds: ids.slice(0, BATCH) });
+      playlistId = (made && made.playlistId) || '';
+      if (!/^[\w-]{10,}$/.test(playlistId)) { playlistId = ''; done({ ok: false, error: 'refused' }); return; }
+      added = Math.min(BATCH, ids.length);
+      for (let i = BATCH; i < ids.length; i += BATCH) {
+        const part = ids.slice(i, i + BATCH);
+        await new Promise((r) => setTimeout(r, 700)); // be gentle with YouTube
+        const r = await send('browse/edit_playlist', { playlistId, actions: part.map((id) => ({ action: 'ACTION_ADD_VIDEO', addedVideoId: id })) });
+        if (!r || r.status !== 'STATUS_SUCCEEDED') { done({ ok: false, error: 'partial' }); return; }
+        added += part.length;
+      }
+      done({ ok: true });
+    } catch (err) {
+      done({ ok: false, error: playlistId ? 'partial' : 'refused', detail: String((err && err.message) || err).slice(0, 200) });
+    }
   });
 
   // ---------------------------------------- imported playlist queue support
@@ -205,6 +246,21 @@ function pageScript(initialCfg) {
     const dur = p.getDuration ? p.getDuration() : 0;
     if (dur > 0 && t >= dur - 3) reachedEnd = true;
   }, 250);
+
+  // Listening along in someone's Jam: when your copy of the song finishes first, wait for
+  // the host's next song instead of letting YouTube Music pick one.
+  let listeningAlong = false;
+  document.addEventListener('tb:jam-state', (e) => {
+    try { const role = JSON.parse(e.detail).role; listeningAlong = role === 'guest' || role === 'follow'; } catch { /* ignore */ }
+  });
+  setInterval(() => {
+    const p = player();
+    if (!listeningAlong || !p || typeof p.getPlayerState !== 'function' || p.classList.contains('ad-showing')) return;
+    try {
+      const dur = p.getDuration();
+      if (dur > 0 && p.getPlayerState() === 1 && p.getCurrentTime() >= dur - 0.7) p.pauseVideo();
+    } catch { /* ignore */ }
+  }, 200);
 
   // While a playlist plays, media keys (next / previous) step through it.
   let queueActive = false;
@@ -271,6 +327,19 @@ setInterval(() => {
   }
 }, 1000);
 
+// ------------------------------------------------------------------- Jam
+// The panel (src/jam-ui.js) lives in the page; the Jam itself runs in the main process.
+let jam = { role: null };
+const showJam = () => document.dispatchEvent(new CustomEvent('tb:jam-state', { detail: JSON.stringify(jam) }));
+ipcRenderer.on('tb:jam-state', (_e, s) => { jam = s || { role: null }; showJam(); });
+document.addEventListener('tb:jam-action', (e) => {
+  try { ipcRenderer.send('tb:jam-action', JSON.parse(e.detail)); } catch { /* ignore */ }
+});
+document.addEventListener('DOMContentLoaded', () => {
+  if (location.hostname !== 'music.youtube.com') return;
+  ipcRenderer.invoke('tb:jam-ui').then((source) => webFrame.executeJavaScript(source)).catch(() => {});
+});
+
 // ----------------------------------------------------------- SponsorBlock
 let segments = [];
 let segmentsFor = null;
@@ -286,6 +355,7 @@ async function loadSegments(videoId) {
 }
 setInterval(() => {
   if (!cfg.sponsorBlock || !segments.length || adShowing) return;
+  if (jam.role === 'guest' || jam.role === 'follow') return; // the host decides where the song is
   const video = document.querySelector('video');
   if (!video || video.paused) return;
   const t = video.currentTime;
@@ -389,7 +459,7 @@ document.addEventListener('tb:state', (e) => {
   if (state) loadSegments(state.videoId);
   // Send when anything but the clock changes, or every 5s to correct drift.
   const key = state ? JSON.stringify({ ...state, currentTime: 0 }) : 'null';
-  if (key !== lastSent || Date.now() - lastSentAt > 5000) {
+  if (key !== lastSent || jam.role || Date.now() - lastSentAt > 5000) { // a Jam needs the exact moment
     lastSent = key;
     lastSentAt = Date.now();
     ipcRenderer.send('tb:now-playing', state);
@@ -523,6 +593,11 @@ ipcRenderer.on('tb:upload-files', (_e, { reqId, files }) => {
   } catch (err) {
     reply({ ok: false, error: `Upload failed: ${err.message}` });
   }
+});
+
+ipcRenderer.on('tb:save-playlist', (_e, job) => document.dispatchEvent(new CustomEvent('tb:save-playlist', { detail: JSON.stringify(job) })));
+document.addEventListener('tb:save-playlist-result', (e) => {
+  try { ipcRenderer.send('tb:save-playlist-result', JSON.parse(e.detail)); } catch { /* ignore */ }
 });
 
 // ---------------------------------------------------------- My Music button

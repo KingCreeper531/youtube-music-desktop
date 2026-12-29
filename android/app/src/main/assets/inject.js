@@ -122,6 +122,7 @@
   };
   setInterval(function () {
     if (!segments.length || adShowing) return;
+    if (window.__tbJamRole === 'guest' || window.__tbJamRole === 'follow') return; // the Jam's host decides where the song is
     var v = document.querySelector('video');
     if (!v || v.paused) return;
     var t = v.currentTime;

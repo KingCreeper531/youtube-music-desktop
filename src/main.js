@@ -11,6 +11,7 @@ const library = require('./library');
 const spotify = require('./spotify');
 const playlists = require('./playlists');
 const ytmSearch = require('./ytm-search');
+const { createJam } = require('./jam-core');
 
 library.registerScheme(); // must happen before the app is ready
 
@@ -258,7 +259,7 @@ function createWindow() {
   win.setMenuBarVisibility(false);
   if (cfg.maximized) win.maximize();
 
-  win.once('ready-to-show', () => win.show());
+  if (!process.env.TUNEBOX_HIDDEN) win.once('ready-to-show', () => win.show()); // test copies stay out of the way
 
   // Keep the YTM page title out of the taskbar; show song instead
   win.on('page-title-updated', (e) => {
@@ -359,6 +360,7 @@ function createWindow() {
 
 function showWindow() {
   if (!win) createWindow();
+  if (process.env.TUNEBOX_HIDDEN) return;
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
@@ -554,6 +556,7 @@ function openPlaylists() {
     minHeight: 420,
     title: 'Playlists',
     icon: ICON,
+    show: !process.env.TUNEBOX_HIDDEN,
     backgroundColor: '#030303',
     autoHideMenuBar: true,
     webPreferences: {
@@ -719,9 +722,13 @@ function buildActivity(np) {
     };
   }
 
+  const buttons = [];
+  const j = jam.state();
+  if (config.get('jamOnDiscord') && j.role === 'host' && j.link) buttons.push({ label: 'Join Jam', url: j.link });
   if (config.get('discordShowButton') && np.videoId) {
-    activity.buttons = [{ label: 'Listen on YouTube Music', url: `https://music.youtube.com/watch?v=${np.videoId}` }];
+    buttons.push({ label: 'Listen on YouTube Music', url: `https://music.youtube.com/watch?v=${np.videoId}` });
   }
+  if (buttons.length) activity.buttons = buttons;
   return activity;
 }
 
@@ -732,7 +739,8 @@ let localNp = null;
 let activeSource = 'ytm';
 
 function onYtmState(np) {
-  ytmNp = np;
+  ytmNp = np && { ...np, heardAt: Date.now() };
+  np = ytmNp;
   queueOnState(np);
   if (np && !np.paused) {
     if (localNp && !localNp.paused) libraryView?.webContents.send('lib:control', 'pause');
@@ -744,7 +752,8 @@ function onYtmState(np) {
 function onLocalState(np) {
   const wasPlaying = !!(localNp && !localNp.paused);
   const oldTitle = localNp?.title;
-  localNp = np;
+  localNp = np && { ...np, heardAt: Date.now() };
+  np = localNp;
   queueOnLocalState(np);
   // Keep the My Music button in the top bar showing what's playing
   if (wasPlaying !== !!(np && !np.paused) || oldTitle !== np?.title) sendLibraryState();
@@ -765,8 +774,8 @@ function onNowPlaying(np) {
   const prev = nowPlaying;
   nowPlaying = np;
 
-  const trackChanged = !prev || prev.videoId !== np?.videoId || prev.title !== np?.title;
-  const pauseChanged = !prev || prev.paused !== np?.paused;
+  const trackChanged = !prev !== !np || prev?.videoId !== np?.videoId || prev?.title !== np?.title;
+  const pauseChanged = prev?.paused !== np?.paused;
 
   if (trackChanged || pauseChanged) {
     log(np?.title ? `Now playing: "${np.title}" by ${np.artist} [${np.paused ? 'paused' : 'playing'}] ${Math.round(np.duration)}s` : 'Nothing playing');
@@ -774,6 +783,7 @@ function onNowPlaying(np) {
     if (win && activeSource === 'ytm') win.setTitle(np?.title ? `${np.title} — ${np.artist || ''} · YouTube Music` : 'YouTube Music');
   }
 
+  autoStartJam();
   const activity = buildActivity(np);
   // Only resend for a seek if the start time moved more than 3 seconds.
   if (!trackChanged && !pauseChanged && activity?.timestamps) {
@@ -782,6 +792,78 @@ function onNowPlaying(np) {
   if (activity?.timestamps) lastStartSent = activity.timestamps.start;
   discord.setActivity(activity);
 }
+
+// ---------------------------------------------------------------- Jam (listen together)
+let jamAuto = false;      // started by the "Join Jam on Discord" setting rather than by hand
+let jamButtonLink = '';   // what the Discord status offers at the moment
+const jam = createJam({
+  player: {
+    state() {
+      // Hosting shares whichever player you're using; listening along always uses YouTube Music
+      const np = jam.state().role === 'host' ? nowPlaying : ytmNp;
+      if (!np || (!np.videoId && !np.title)) return null;
+      const moved = np.paused ? 0 : (Date.now() - (np.heardAt || Date.now())) / 1000;
+      return { videoId: np.videoId || '', title: np.title, artist: np.artist, duration: np.duration || 0,
+        position: (np.currentTime || 0) + moved, paused: !!np.paused, ad: !!np.adShowing };
+    },
+    load(id, seconds) {
+      if (!/^[\w-]{11}$/.test(id)) return;
+      leaveQueue('Left the playlist for a Jam');
+      if (!win) createWindow();
+      win.webContents.send('tb:control', `open:${id}:${Math.floor(seconds)}`);
+    },
+    play: () => win?.webContents.send('tb:control', 'play'),
+    pause: () => win?.webContents.send('tb:control', 'pause'),
+    seek: (seconds) => win?.webContents.send('tb:control', `seek:${seconds}`),
+  },
+  findSong: (track) => ytmSearch.findSong(track, net.fetch.bind(net)),
+  similarity: ytmSearch.similarity,
+  fetchImpl: net.fetch.bind(net),
+  log,
+  onChange(s) {
+    sendJamState();
+    const link = config.get('jamOnDiscord') && s.role === 'host' ? s.link : '';
+    if (link !== jamButtonLink) { jamButtonLink = link; discord.setActivity(buildActivity(nowPlaying)); }
+  },
+  onFriend: (f) => config.set({ jamFriends: [f, ...(config.get('jamFriends') || []).filter((x) => x.id !== f.id)].slice(0, 6) }),
+});
+const discordUsable = () => !!config.get('discord') && !!config.get('discordClientId');
+
+function sendJamState() {
+  win?.webContents.send('tb:jam-state', {
+    ...jam.state(), recent: config.get('jamFriends') || [], canDiscord: discordUsable(), onDiscord: !!config.get('jamOnDiscord'),
+  });
+}
+
+/** With "Join Jam" on Discord turned on, a Jam runs whenever you're listening on your own. */
+function autoStartJam() {
+  if (!config.get('jamOnDiscord') || !discordUsable() || jam.state().role || !nowPlaying || nowPlaying.paused || jamAuto === 'starting') return;
+  jamAuto = 'starting';
+  jam.start().finally(() => { jamAuto = true; });
+}
+
+function openJamInvite(text) {
+  jamAuto = false;
+  leaveQueue('Left the playlist for a Jam');
+  jam.open(String(text || '').slice(0, 500));
+}
+
+// "Join" on an invite page opens ranchytm://jam/<code>, which Windows hands to this app
+const inviteIn = (argv) => (argv || []).find((a) => /^ranchytm:\/\/(jam|follow)\//i.test(a));
+
+ipcMain.handle('tb:jam-ui', () => fs.promises.readFile(path.join(__dirname, 'jam-ui.js'), 'utf8'));
+ipcMain.on('tb:jam-action', (_e, msg) => {
+  if (msg?.a === 'hello') sendJamState();
+  else if (msg?.a === 'start') { jamAuto = false; jam.start(); }
+  else if (msg?.a === 'open') openJamInvite(msg.text);
+  else if (msg?.a === 'discord') config.set({ jamOnDiscord: msg.on === true });
+  else if (msg?.a === 'leave') {
+    // Ending your own Jam also stops the setting from starting the next one straight away
+    if (jam.state().role === 'host' && config.get('jamOnDiscord')) config.set({ jamOnDiscord: false });
+    jamAuto = false;
+    jam.leave();
+  }
+});
 
 // ---------------------------------------------------------------- SponsorBlock
 const sbCache = new Map();
@@ -852,6 +934,49 @@ ipcMain.handle('lib:upload-ytm', async (_e, ids) => {
   return { ok: true, sent, skipped };
 });
 ipcMain.handle('pl:play', (_e, opts) => playPlaylist({ id: String(opts?.id), key: opts?.key ? String(opts.key) : null, shuffle: !!opts?.shuffle }));
+// Imported playlist → a real playlist in your YouTube Music account
+const accountSaves = new Map();
+ipcMain.on('tb:save-playlist-result', (_e, r) => { accountSaves.get(r?.reqId)?.(r); });
+let savingToAccount = null;
+async function saveToAccount(id) {
+  const l = playlists.get(id);
+  const ids = playlists.videoIds(id);
+  if (!l || l.accountId || !ids.length || savingToAccount) return;
+  savingToAccount = id;
+  const reqId = crypto.randomUUID();
+  const r = await new Promise((resolve) => {
+    const timer = setTimeout(() => resolve({ ok: false, error: 'refused' }), 30000 + ids.length * 100);
+    accountSaves.set(reqId, (x) => { clearTimeout(timer); resolve(x); });
+    if (win) win.webContents.send('tb:save-playlist', { reqId, title: l.name.slice(0, 150), ids });
+    else { clearTimeout(timer); resolve({ ok: false, error: 'refused' }); }
+  });
+  accountSaves.delete(reqId);
+  savingToAccount = null;
+  const own = l.matched - l.tracks.filter((t) => t.status === 'matched' && t.match.source !== 'local').length;
+  playlists.setSaved(id, {
+    saveToAccount: false,
+    accountId: /^[\w-]{10,60}$/.test(r.playlistId || '') ? r.playlistId : '',
+    saveError: r.ok ? (own ? `Saved. ${own} of your own files stay in this app, because they aren't on YouTube Music.` : '')
+      : r.error === 'signed-out' ? 'Sign in to YouTube Music first, then click Save to YouTube Music'
+        : r.error === 'partial' ? `YouTube Music stopped after ${Number(r.added) || 0} of ${ids.length} songs`
+          : 'YouTube Music didn\'t accept the playlist. Try again in a few minutes',
+  });
+  log(`Save playlist to account: ${r.ok ? 'done' : r.error} (${Number(r.added) || 0}/${ids.length})${r.detail ? ` ${r.detail}` : ''}`);
+}
+/** Playlists imported with "Also save to my YouTube Music account" are saved once every song is matched. */
+async function saveFinishedImports() {
+  const next = playlists.list().find((l) => l.saveToAccount && !l.pending && l.matched);
+  if (!next || savingToAccount) return;
+  await saveToAccount(next.id);
+  setTimeout(saveFinishedImports, 1500);
+}
+ipcMain.handle('pl:save-to-account', (_e, id) => saveToAccount(String(id)));
+ipcMain.handle('pl:open-saved', (_e, id) => {
+  const l = playlists.get(String(id));
+  if (!l?.accountId) return;
+  showWindow();
+  win.loadURL(`https://music.youtube.com/playlist?list=${encodeURIComponent(l.accountId)}`);
+});
 ipcMain.handle('pl:queue', () => queue && { playlistId: queue.playlistId, key: currentKey() });
 ipcMain.handle('tb:switch-version', (_e, info) => switchVersion(info));
 ipcMain.handle('pl:search', (_e, query) => playlists.searchCandidates(String(query || '').slice(0, 200)));
@@ -889,13 +1014,13 @@ ipcMain.handle('sp:disconnect', () => spotify.signOut());
 ipcMain.handle('sp:playlists', async () => {
   try { return { ok: true, playlists: await spotify.listPlaylists() }; } catch (e) { return { ok: false, error: e.message }; }
 });
-ipcMain.handle('sp:import', async (_e, items) => {
+ipcMain.handle('sp:import', async (_e, items, toAccount) => {
   let imported = 0;
   const errors = [];
   for (const it of Array.isArray(items) ? items : []) {
     try {
       const tracks = await spotify.playlistTracks(String(it.id));
-      if (tracks.length) { playlists.add(it.name, 'spotify', tracks, it.image || ''); imported++; }
+      if (tracks.length) { playlists.add(it.name, 'spotify', tracks, it.image || '', toAccount === true); imported++; }
       else errors.push(`${it.name}: no songs`);
     } catch (e) { errors.push(`${it.name}: ${e.message}`); }
   }
@@ -933,6 +1058,13 @@ config.onChange((cfg, before) => {
   if (cfg.discordHidePaused !== before.discordHidePaused || cfg.discordShowButton !== before.discordShowButton) {
     discord.setActivity(buildActivity(nowPlaying));
   }
+  if (cfg.jamOnDiscord !== before.jamOnDiscord) {
+    if (cfg.jamOnDiscord) autoStartJam();
+    else if (jamAuto && jam.state().role === 'host') { jamAuto = false; jam.leave(); }
+    jamButtonLink = cfg.jamOnDiscord ? jam.state().link : '';
+    discord.setActivity(buildActivity(nowPlaying));
+  }
+  if (['jamOnDiscord', 'jamFriends', 'discord', 'discordClientId'].some((k) => cfg[k] !== before[k])) sendJamState();
   if (cfg.networkBlocking !== before.networkBlocking && blocker) {
     const ses = session.fromPartition(PARTITION);
     if (cfg.networkBlocking && !blocker.isBlockingEnabled(ses)) blocker.enableBlockingInSession(ses);
@@ -946,7 +1078,11 @@ config.onChange((cfg, before) => {
 });
 
 // ---------------------------------------------------------------- app lifecycle
-app.on('second-instance', showWindow);
+app.on('second-instance', (_e, argv) => {
+  showWindow();
+  const invite = inviteIn(argv);
+  if (invite) openJamInvite(invite);
+});
 
 app.whenReady().then(async () => {
   library.handleProtocol(session.defaultSession);
@@ -961,7 +1097,11 @@ app.whenReady().then(async () => {
   setupSignInHeaders(ses);
   await setupNetworkBlocking(ses);
   createWindow();
-  createTray();
+  if (!process.env.TUNEBOX_HIDDEN) createTray();
+  // Invite links open this app (the portable .exe moves around, so it doesn't claim them)
+  if (app.isPackaged && !process.env.PORTABLE_EXECUTABLE_DIR && !process.env.TUNEBOX_USER_DATA) app.setAsDefaultProtocolClient('ranchytm');
+  const invite = inviteIn(process.argv);
+  if (invite) win.webContents.once('did-finish-load', () => openJamInvite(invite));
 
   discord.setClientId(config.get('discordClientId'));
   discord.setEnabled(config.get('discord'));
@@ -971,11 +1111,13 @@ app.whenReady().then(async () => {
     log,
     onChange: (ev) => {
       playlistsWin?.webContents.send('pl:changed', ev);
+      if (ev.type === 'progress' && !ev.summary.pending) saveFinishedImports();
     },
   });
+  setTimeout(saveFinishedImports, 15000); // anything the last run didn't get to
   // Developer test hook: import a playlist export file on startup
   if (process.env.TUNEBOX_IMPORT_PLAYLIST) {
-    try { for (const p of spotify.readExportFile(process.env.TUNEBOX_IMPORT_PLAYLIST)) playlists.add(p.name, 'file', p.tracks); } catch (e) { log(`Test playlist import failed: ${e.message}`); }
+    try { for (const p of spotify.readExportFile(process.env.TUNEBOX_IMPORT_PLAYLIST)) playlists.add(p.name, 'file', p.tracks, '', !!process.env.TUNEBOX_SAVE_TO_ACCOUNT); } catch (e) { log(`Test playlist import failed: ${e.message}`); }
   }
   // After each page load (e.g. moving through an imported playlist), re-send the queue flag
   win.webContents.on('did-finish-load', setQueueFlag);
@@ -992,7 +1134,7 @@ app.whenReady().then(async () => {
       discord.setEnabled(false);
     },
   });
-  if (!config.get('firstRunDone')) {
+  if (!config.get('firstRunDone') && !process.env.TUNEBOX_HIDDEN) {
     config.set({ firstRunDone: true });
     win.webContents.once('did-finish-load', () => setTimeout(openSettings, 1500));
   }
@@ -1006,6 +1148,7 @@ app.on('before-quit', (e) => {
   quitting = true;
   if (discordCleared) return;
   e.preventDefault();
+  jam.leave(); // lets everyone in your Jam know it's over
   discord.shutdown().finally(() => {
     discordCleared = true;
     app.quit();

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta property="og:title" content="Join my Jam">
+<meta property="og:description" content="Listen along in YouTube Music, at the same moment.">
+<title>Join the Jam</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px 16px; background: #030303; color: #fff; font: 400 16px/1.5 Roboto, "Segoe UI", system-ui, sans-serif; }
+  main { width: 100%; max-width: 400px; }
+  h1 { margin: 0 0 8px; font-size: 28px; line-height: 1.2; }
+  p { margin: 0 0 20px; color: #aaa; }
+  .btn { display: block; width: 100%; padding: 14px 20px; border: 0; border-radius: 26px; background: #fff; color: #000; font: 500 16px/1.4 inherit; font-family: inherit; text-align: center; text-decoration: none; cursor: pointer; }
+  .btn.quiet { margin-top: 12px; background: #212121; color: #fff; }
+  .btn:hover { opacity: .88; } a:focus-visible, button:focus-visible { outline: 2px solid #3ea6ff; outline-offset: 3px; }
+  .code { margin: 0 0 20px; padding: 14px; border-radius: 8px; background: #212121; font: 600 18px/1 Consolas, "Roboto Mono", monospace; text-align: center; user-select: all; }
+  .small { margin: 24px 0 0; font-size: 14px; } .small a { color: #3ea6ff; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title">Join the Jam</h1>
+  <p id="text">Hear the same song at the same moment, in the YouTube Music app.</p>
+  <div id="ok">
+    <div class="code" id="code"></div>
+    <a class="btn" id="join">Open in YouTube Music</a>
+    <button class="btn quiet" id="copy" type="button">Copy the code</button>
+    <p class="small">Nothing opened? <a href="https://github.com/KingCreeper531/youtube-music-desktop/releases/latest">Get the app</a> for Windows, Android or iPhone. Then click <b>Jam</b> at the top and paste the code. The portable Windows version needs the code too.</p>
+  </div>
+</main>
+<script>
+  // The code comes after the #, so browsers never send it to the website
+  const code = decodeURIComponent(location.hash.slice(1)).toUpperCase().replace(/[^0-9A-Z]/g, '');
+  const $ = (id) => document.getElementById(id);
+  if (/^[0-9A-HJKMNP-TV-Z]{16}$/.test(code)) {
+    const pretty = code.match(/.{4}/g).join('-');
+    $('code').textContent = pretty;
+    $('join').href = 'ranchytm://jam/' + pretty;
+    $('copy').addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(pretty); $('copy').textContent = 'Copied'; } catch { getSelection().selectAllChildren($('code')); }
+    });
+  } else {
+    $('ok').remove();
+    $('title').textContent = 'This Jam link is incomplete';
+    $('text').textContent = 'Ask your friend to send the invite link again.';
+  }
+  addEventListener('hashchange', () => location.reload());
+</script>
+</body>
+</html>

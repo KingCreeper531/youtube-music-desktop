@@ -15,6 +15,8 @@ targets:
       # The same page script the Android app uses
       - path: ../android/app/src/main/assets/inject.js
         buildPhase: resources
+      - path: ../android/app/src/main/assets/jam.js
+        buildPhase: resources
     info:
       path: Sources/Info.plist
       properties:

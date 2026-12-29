@@ -100,6 +100,7 @@
   let lists = [];
   let selected = null;
   let detail = null;
+  let saving = null; // the playlist being saved to YouTube Music
   let nowPlaying = null; // { playlistId, videoId }
 
   const fmt = (s) => { s = Math.round(s || 0); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
@@ -170,16 +171,29 @@
     shuffle.addEventListener('click', () => pl.play({ id: d.id, shuffle: true }));
     const retry = d.notFound ? el('button', { className: 'ghost', textContent: `Retry ${d.notFound} not found` }) : null;
     if (retry) retry.addEventListener('click', async () => { await pl.retry(d.id); await loadLists(); });
+    const saveBtn = d.accountId
+      ? el('button', { className: 'ghost', textContent: 'Open in YouTube Music', title: 'This playlist is in your YouTube Music library' })
+      : el('button', { className: 'ghost', textContent: saving === d.id ? 'Saving…' : d.saveToAccount && d.pending ? 'Saves when matching is done' : 'Save to YouTube Music',
+        title: 'Makes a private playlist in the YouTube Music account you\'re signed in to', disabled: !d.matched || !!d.pending || saving === d.id });
+    saveBtn.addEventListener('click', async () => {
+      if (d.accountId) { pl.openSaved(d.id); return; }
+      saving = d.id;
+      renderDetail();
+      await pl.saveToAccount(d.id);
+      saving = null;
+      await loadLists();
+    });
     const del = el('button', { className: 'ghost danger', textContent: 'Delete playlist' });
     del.addEventListener('click', async () => {
-      if (!confirm(`Delete "${d.name}" from this app?\nYour Spotify playlist isn't affected.`)) return;
+      if (!confirm(`Delete "${d.name}" from this app?\nYour Spotify playlist${d.accountId ? ' and the copy in YouTube Music aren\'t' : ' isn\'t'} affected.`)) return;
       await pl.remove(d.id);
       selected = null;
       await loadLists();
     });
 
     main.appendChild(el('div', { className: 'head' }, title, el('div', { className: 'meta', textContent: meta }),
-      el('div', { className: 'actions' }, play, shuffle, retry, del)));
+      el('div', { className: 'actions' }, play, shuffle, saveBtn, retry, del),
+      d.saveError ? el('div', { className: 'err', role: 'alert', textContent: d.saveError }) : null));
 
     const box = el('div', { id: 'tracks' });
     d.tracks.forEach((t, i) => {
@@ -324,7 +338,9 @@
     }
     card.innerHTML = `<h3>Import from Spotify</h3><p class="sub">Pick the playlists to bring over.</p>
       <label class="sp" style="border-bottom:1px solid #2a2a2a;border-radius:0"><input type="checkbox" id="all"><span>Select all</span></label>
-      <div id="sps"></div><div class="err" id="err"></div>
+      <div id="sps"></div>
+      <label class="sp" style="border-top:1px solid #2a2a2a;border-radius:0"><input type="checkbox" id="toAccount" checked><div class="n"><div>Also save to my YouTube Music account</div><div>Makes private playlists you can open on any device. You need to be signed in.</div></div></label>
+      <div class="err" id="err"></div>
       <div class="row2"><button class="ghost" id="disc">Disconnect</button><span class="spacer"></span>
         <button class="ghost" id="cancel">Cancel</button><button class="primary" id="imp" disabled>Import</button></div>`;
     const box = $('sps');
@@ -351,7 +367,7 @@
       const items = boxes.filter((b) => b.cb.checked).map((b) => ({ id: b.p.id, name: b.p.name, image: b.p.image }));
       $('imp').disabled = true;
       $('imp').textContent = 'Importing…';
-      const r = await sp.import(items);
+      const r = await sp.import(items, $('toAccount').checked);
       if (r.errors && r.errors.length) {
         $('err').textContent = (r.imported ? `Imported ${r.imported}. ` : '') + 'Some playlists couldn\'t be read:\n' + r.errors.join('\n');
         $('imp').textContent = 'Import';

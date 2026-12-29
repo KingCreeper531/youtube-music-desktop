@@ -18,4 +18,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         window?.makeKeyAndVisible()
         return true
     }
+
+    /// Jam invite links (ranchytm://jam/<code>)
+    func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
+        (window?.rootViewController as? PlayerViewController)?.openInvite(url)
+        return true
+    }
 }

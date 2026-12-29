@@ -34,6 +34,7 @@ if ($LASTEXITCODE -eq 0) {
 }
 Write-Host "Releasing v$version" -ForegroundColor Green
 
+Run node @('scripts/make-jam-script.js') # the phones' copy of the Jam code
 if (Test-Path dist) { Remove-Item -Recurse -Force dist }
 Run npx @('electron-builder', '--win', '--publish', 'never')
 

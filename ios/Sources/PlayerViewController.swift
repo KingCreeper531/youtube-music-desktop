@@ -11,6 +11,7 @@ final class PlayerViewController: UIViewController, WKNavigationDelegate, WKUIDe
     private var web: WKWebView!
     private let updater = Updater()
     private var isPlaying = false
+    private var pendingInvite: String?
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -27,7 +28,12 @@ final class PlayerViewController: UIViewController, WKNavigationDelegate, WKUIDe
         let content = config.userContentController
         content.add(WeakMessageHandler(self), contentWorld: .page, name: "tb")
         // The page script patches the page's own JavaScript, so it must run in the page world, before YouTube's scripts.
-        content.addUserScript(WKUserScript(source: Self.bridgeShim + "\n" + Self.pageScript(),
+        content.addUserScript(WKUserScript(source: Self.bridgeShim + "\n" + Self.pageScript("inject"),
+                                           injectionTime: .atDocumentStart,
+                                           forMainFrameOnly: true,
+                                           in: .page))
+
+        content.addUserScript(WKUserScript(source: Self.pageScript("jam"),
                                            injectionTime: .atDocumentStart,
                                            forMainFrameOnly: true,
                                            in: .page))
@@ -73,8 +79,8 @@ final class PlayerViewController: UIViewController, WKNavigationDelegate, WKUIDe
     };
     """
 
-    private static func pageScript() -> String {
-        guard let url = Bundle.main.url(forResource: "inject", withExtension: "js"),
+    private static func pageScript(_ name: String) -> String {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "js"),
               let js = try? String(contentsOf: url, encoding: .utf8) else { return "" }
         return js
     }
@@ -102,6 +108,27 @@ final class PlayerViewController: UIViewController, WKNavigationDelegate, WKUIDe
         let literal = (try? String(data: JSONSerialization.data(withJSONObject: [json], options: []), encoding: .utf8))
             .map { String($0.dropFirst().dropLast()) } ?? "'{}'"
         web.evaluateJavaScript("window.__tbUpdateStateCache = \(literal); window.__tbUpdate && window.__tbUpdate(\(json));")
+    }
+
+    // MARK: - Jam invites
+
+    /// ranchytm://jam/<code> opens the app and joins that Jam. A plain ranchytm:// link just opens it.
+    func openInvite(_ url: URL) {
+        let link = url.absoluteString
+        guard link.range(of: "^ranchytm://(jam|follow)/[A-Za-z0-9_-]{8,40}/?$", options: [.regularExpression, .caseInsensitive]) != nil else { return }
+        pendingInvite = link
+        deliverInvite()
+    }
+
+    private func deliverInvite() {
+        guard let link = pendingInvite, web != nil else { return }
+        web.evaluateJavaScript("!!window.__tbJamOpen && (window.__tbJamOpen('\(link)'), true)") { [weak self] result, _ in
+            if result as? Bool == true, self?.pendingInvite == link { self?.pendingInvite = nil }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        deliverInvite()
     }
 
     // MARK: - SponsorBlock

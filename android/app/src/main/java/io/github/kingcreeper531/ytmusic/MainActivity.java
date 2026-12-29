@@ -43,6 +43,8 @@ public class MainActivity extends Activity {
     private NowPlaying localNp;
 
     private String injectJs;
+    private String jamJs;
+    private String pendingInvite; // a Jam link that opened the app, waiting for the page
     private boolean documentStartScript;
 
     static MainActivity get() { return current.get(); }
@@ -79,18 +81,43 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new Bridge(this), "TBAndroid");
 
         injectJs = readAsset("inject.js");
+        jamJs = readAsset("jam.js");
         documentStartScript = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT);
         if (documentStartScript) {
             WebViewCompat.addDocumentStartJavaScript(web, injectJs, Collections.singleton("https://music.youtube.com"));
+            WebViewCompat.addDocumentStartJavaScript(web, jamJs, Collections.singleton("https://music.youtube.com"));
         }
 
         web.setWebViewClient(new Client());
         web.setWebChromeClient(new WebChromeClient());
 
+        takeInvite(getIntent());
         if (savedInstanceState != null) web.restoreState(savedInstanceState);
         else web.loadUrl(HOME);
 
         updater.start();
+    }
+
+    // ------------------------------------------------------------------ Jam invites (ranchytm://jam/<code>)
+    private void takeInvite(Intent intent) {
+        Uri uri = intent == null || !Intent.ACTION_VIEW.equals(intent.getAction()) ? null : intent.getData();
+        if (uri != null && uri.toString().matches("(?i)ranchytm://(jam|follow)/[\\w-]{8,40}/?")) pendingInvite = uri.toString();
+    }
+
+    private void openInvite() {
+        if (pendingInvite == null) return;
+        String invite = pendingInvite; // letters, digits and dashes only (checked above)
+        web.evaluateJavascript("!!window.__tbJamOpen && (window.__tbJamOpen('" + invite + "'), true)", done -> {
+            if ("true".equals(done) && invite.equals(pendingInvite)) pendingInvite = null; // otherwise the next page load tries again
+        });
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        takeInvite(intent);
+        if (pendingInvite != null) showYouTubeMusic();
+        openInvite();
     }
 
     // Strip the "; wv" / "Version/4.0" markers so the page sees regular Chrome for Android.
@@ -288,12 +315,14 @@ public class MainActivity extends Activity {
             // Older WebViews without document-start scripts: inject as early as we can.
             if (!documentStartScript && url != null && url.startsWith("https://music.youtube.com")) {
                 view.evaluateJavascript(injectJs, null);
+                view.evaluateJavascript(jamJs, null);
             }
         }
 
         @Override
         public void onPageFinished(WebView view, String url) {
             pushUpdateState();
+            openInvite();
         }
     }
 }

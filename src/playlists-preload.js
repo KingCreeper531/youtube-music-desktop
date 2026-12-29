@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld('pl', {
   rename: (id, name) => ipcRenderer.invoke('pl:rename', id, name),
   retry: (id) => ipcRenderer.invoke('pl:retry', id),
   play: (opts) => ipcRenderer.invoke('pl:play', opts),
+  saveToAccount: (id) => ipcRenderer.invoke('pl:save-to-account', id),
+  openSaved: (id) => ipcRenderer.invoke('pl:open-saved', id),
   queue: () => ipcRenderer.invoke('pl:queue'),
   importFile: () => ipcRenderer.invoke('pl:import-file'),
   search: (query) => ipcRenderer.invoke('pl:search', query),
@@ -21,5 +23,5 @@ contextBridge.exposeInMainWorld('sp', {
   connect: () => ipcRenderer.invoke('sp:connect'),
   disconnect: () => ipcRenderer.invoke('sp:disconnect'),
   playlists: () => ipcRenderer.invoke('sp:playlists'),
-  import: (items) => ipcRenderer.invoke('sp:import', items),
+  import: (items, saveToAccount) => ipcRenderer.invoke('sp:import', items, saveToAccount),
 });

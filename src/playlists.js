@@ -67,6 +67,7 @@ function summary(l) {
     id: l.id, name: l.name, source: l.source, image: l.image, created: l.created,
     total: l.tracks.length, matched, pending, notFound: l.tracks.length - matched - pending,
     seconds: Math.round(seconds), covers: coversOf(l),
+    saveToAccount: !!l.saveToAccount, accountId: l.accountId || '', saveError: l.saveError || '',
   };
 }
 
@@ -80,7 +81,7 @@ function get(id) {
   return l ? { ...summary(l), tracks: l.tracks } : null;
 }
 
-function add(name, source, tracks, image = '') {
+function add(name, source, tracks, image = '', saveToAccount = false) {
   load();
   const l = {
     id: crypto.randomUUID(),
@@ -88,6 +89,7 @@ function add(name, source, tracks, image = '') {
     source,
     image,
     created: Date.now(),
+    saveToAccount, // once every song is matched, also make it a playlist in your YouTube Music account
     tracks: tracks.map((t) => ({ ...t, status: 'pending', match: null })),
   };
   lists.unshift(l);
@@ -149,6 +151,22 @@ function setMatch(id, index, match) {
   onChange({ type: 'playlist', id });
   onChange({ type: 'progress', id, summary: summary(l) });
   return t.match;
+}
+
+/** The YouTube Music songs of a playlist, in order and without repeats. */
+function videoIds(id) {
+  const l = load().find((x) => x.id === id);
+  if (!l) return [];
+  return [...new Set(l.tracks.filter((t) => t.status === 'matched' && t.match.source !== 'local').map((t) => t.match.videoId))];
+}
+
+/** Remembers how saving to your YouTube Music account went. */
+function setSaved(id, patch) {
+  const l = load().find((x) => x.id === id);
+  if (!l) return;
+  Object.assign(l, patch);
+  save();
+  onChange({ type: 'list' });
 }
 
 /** Queue keys of a playlist's matched songs, in order (skips My Music files that were removed). */
@@ -241,5 +259,5 @@ async function searchCandidates(query) {
 }
 
 module.exports = {
-  init, list, get, add, remove, rename, retry, retryAllNotFound, setMatch, keys, keyOf, searchCandidates,
+  init, list, get, add, remove, rename, retry, retryAllNotFound, setMatch, keys, keyOf, videoIds, setSaved, searchCandidates,
 };
